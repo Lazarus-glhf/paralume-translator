@@ -27,7 +27,7 @@ import {
   type StructuredError,
 } from "../shared/errors";
 import {
-  countPageRequestPrefix,
+  assertPageRequestLimits,
   DEFAULT_PAGE_REQUEST_LIMITS,
   type PageRequestLimits,
 } from "../shared/request-budget";
@@ -40,7 +40,7 @@ import type {
 import { DEFAULT_BATCH_LIMITS, type BatchLimits } from "../translation/batcher";
 import { clearTranslations, invalidateSourceTranslation } from "./cleanup";
 import { getCurrentSourceText } from "./text";
-import { extractSegments, type ExtractedSegment } from "./extractor";
+import { iterateSegments, type ExtractedSegment } from "./extractor";
 import {
   applyAppearanceToTranslations,
   getContentState,
@@ -492,72 +492,63 @@ export function createContentController(
     operationIds: Set<string>,
   ): Promise<ContentResponse> => {
     try {
-      const allExtracted = extractSegments(
-        dependencies.document,
-        dependencies.state,
-      );
-      if (allExtracted.length === 0) {
-        const state = getContentState(
+      assertPageRequestLimits(pageRequestLimits);
+      let selectedCount = 0;
+      let pageCharacters = 0;
+      let pageOmitted = 0;
+      const progress = {
+        generation,
+        total: 0,
+        completedIds: new Set<string>(),
+      };
+      liveProgress = progress;
+
+      function* readBatches(): Generator<ExtractedSegment[]> {
+        let batch: ExtractedSegment[] = [];
+        let characters = 0;
+        for (const item of iterateSegments(
           dependencies.document,
           dependencies.state,
-        );
-        return success(
-          dependencies,
-          createMessage(
-            state.translationCount > 0
-              ? "content.alreadyUpToDate"
-              : "content.noEligible",
-          ),
-        );
-      }
-
-      const selectedCount = countPageRequestPrefix(
-        allExtracted.map(({ segment }) => segment),
-        pageRequestLimits,
-      );
-      const extracted = allExtracted.slice(0, selectedCount);
-      const pageOmitted = allExtracted.length - extracted.length;
-      if (extracted.length === 0) {
-        return success(
-          dependencies,
-          pageOmitted > 0
-            ? createMessage("content.noFitOmitted", { omitted: pageOmitted })
-            : createMessage("content.noFit"),
-        );
-      }
-
-      const batches: ExtractedSegment[][] = [];
-      let currentBatch: ExtractedSegment[] = [];
-      let currentCharacters = 0;
-      const flushBatch = (): void => {
-        if (currentBatch.length > 0) {
-          batches.push(currentBatch);
-          currentBatch = [];
-          currentCharacters = 0;
+        )) {
+          const length = item.segment.text.length;
+          if (
+            pageOmitted > 0 ||
+            selectedCount >= pageRequestLimits.maxSegments ||
+            pageCharacters + length > pageRequestLimits.maxCharacters
+          ) {
+            pageOmitted++;
+            if (batch.length > 0) {
+              yield batch;
+              batch = [];
+            }
+            continue;
+          }
+          if (
+            batch.length > 0 &&
+            characters + length > progressiveBatchLimits.maxCharacters
+          ) {
+            yield batch;
+            batch = [];
+            characters = 0;
+          }
+          batch.push(item);
+          characters += length;
+          selectedCount++;
+          pageCharacters += length;
+          if (
+            batch.length >= progressiveBatchLimits.maxSegments ||
+            characters >= progressiveBatchLimits.maxCharacters ||
+            selectedCount === pageRequestLimits.maxSegments ||
+            pageCharacters === pageRequestLimits.maxCharacters
+          ) {
+            yield batch;
+            batch = [];
+            characters = 0;
+          }
         }
-      };
-      for (const item of extracted) {
-        if (
-          currentBatch.length >= progressiveBatchLimits.maxSegments ||
-          currentCharacters + item.segment.text.length >
-            progressiveBatchLimits.maxCharacters
-        ) {
-          flushBatch();
-        }
-        currentBatch.push(item);
-        currentCharacters += item.segment.text.length;
+        if (batch.length > 0) yield batch;
       }
-      flushBatch();
-      liveProgress = {
-        generation,
-        total: extracted.length,
-        completedIds: new Set(),
-      };
-      dependencies.onProgress?.({
-        phase: "translating",
-        completed: 0,
-        total: extracted.length,
-      });
+      const batches = readBatches();
 
       let succeeded = 0;
       let failed = 0;
@@ -566,7 +557,6 @@ export function createContentController(
       // Set by a configuration failure; later batches would fail identically,
       // so no further batches are dispatched once it is set.
       let configurationError: ContentResponse | undefined;
-      let nextBatchIndex = 0;
       const reportRendered = (segmentId: string): void => {
         if (liveProgress?.generation === generation) {
           liveProgress.completedIds.add(segmentId);
@@ -580,7 +570,7 @@ export function createContentController(
           total:
             liveProgress?.generation === generation
               ? liveProgress.total
-              : extracted.length,
+              : selectedCount,
         });
       };
       const handleBatchError = (
@@ -645,15 +635,20 @@ export function createContentController(
       };
       const worker = async (): Promise<void> => {
         for (;;) {
-          const batch = batches[nextBatchIndex];
-          nextBatchIndex += 1;
           if (
-            batch === undefined ||
             generation !== operationGeneration ||
             configurationError !== undefined
-          ) {
+          )
             return;
-          }
+          const next = batches.next();
+          if (next.done) return;
+          const batch = next.value;
+          progress.total += batch.length;
+          dependencies.onProgress?.({
+            phase: "translating",
+            completed: progress.completedIds.size,
+            total: progress.total,
+          });
 
           const operationId = takeOperationId();
           streamingOperations.set(operationId, {
@@ -743,18 +738,31 @@ export function createContentController(
       };
 
       await Promise.all(
-        Array.from(
-          {
-            length: Math.min(
-              progressiveBatchLimits.concurrency,
-              batches.length,
-            ),
-          },
-          () => worker(),
+        Array.from({ length: progressiveBatchLimits.concurrency }, () =>
+          worker(),
         ),
       );
       if (generation !== operationGeneration) {
         return cancelled(generation);
+      }
+      if (selectedCount === 0) {
+        if (pageOmitted > 0)
+          return success(
+            dependencies,
+            createMessage("content.noFitOmitted", { omitted: pageOmitted }),
+          );
+        const state = getContentState(
+          dependencies.document,
+          dependencies.state,
+        );
+        return success(
+          dependencies,
+          createMessage(
+            state.translationCount > 0
+              ? "content.alreadyUpToDate"
+              : "content.noEligible",
+          ),
+        );
       }
       // Segments rendered from streamed results of a batch that later failed
       // are in the live count but not in the per-batch tallies; the terminal
@@ -770,7 +778,7 @@ export function createContentController(
         dependencies.onProgress?.({
           phase: "error",
           completed: finished,
-          total: extracted.length,
+          total: selectedCount,
         });
         return terminalError;
       }
@@ -779,7 +787,7 @@ export function createContentController(
       dependencies.onProgress?.({
         phase: "complete",
         completed: finished,
-        total: extracted.length,
+        total: selectedCount,
       });
       return success(
         dependencies,

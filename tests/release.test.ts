@@ -29,12 +29,12 @@ const validManifest = {
 };
 
 describe("release version metadata", () => {
-  it("uses 0.2.1 for the code block extraction patch release", () => {
+  it("uses 0.2.2 for the incremental batching release", () => {
     const packageJson = JSON.parse(
       readFileSync(resolve("package.json"), "utf8"),
     ) as { version?: unknown };
 
-    expect(packageJson.version).toBe("0.2.1");
+    expect(packageJson.version).toBe("0.2.2");
   });
 
   it("accepts the first public release version and Chromium-compatible numeric SemVer", () => {

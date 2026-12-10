@@ -617,6 +617,94 @@ describe("content controller workflow", () => {
     });
   });
 
+  it.each([
+    { maxSegments: 2, maxCharacters: 100 },
+    { maxSegments: 10, maxCharacters: 20 },
+  ])(
+    "dispatches at the exact threshold before reading the next paragraph ($maxSegments segments, $maxCharacters characters)",
+    async (limits) => {
+      document.body.innerHTML =
+        "<p>First text</p><p>Other text</p><p>Third text</p><p>Final text</p><p>Extra text</p>";
+      const last = document.body.lastElementChild;
+      if (!last) throw new Error("Missing final paragraph");
+      const readLast = vi.spyOn(last, "textContent", "get");
+      const pending = deferred<true>();
+      const requests: string[][] = [];
+      const controller = createContentController({
+        document,
+        state: createContentRuntimeState({ runtimeId: "read-while-sending" }),
+        progressiveBatchLimits: { ...limits, concurrency: 2 },
+        async requestTranslations(request) {
+          requests.push(request.segments.map((s) => s.text));
+          await pending.promise;
+          return successResponse(
+            request.segments.map((s) => ({
+              id: s.id,
+              status: "success",
+              translatedText: "译文",
+            })),
+          );
+        },
+      });
+      const translating = controller.handleMessage(
+        createContentCommand("translate"),
+      );
+      expect(requests).toEqual([
+        ["First text", "Other text"],
+        ["Third text", "Final text"],
+      ]);
+      expect(readLast).not.toHaveBeenCalled();
+      pending.resolve(true);
+      await expect(translating).resolves.toMatchObject({
+        ok: true,
+        state: { translationCount: 5 },
+      });
+      expect(requests[2]).toEqual(["Extra text"]);
+    },
+  );
+
+  it("carries an overflowing paragraph into the next batch and sends an oversized paragraph alone", async () => {
+    const texts = [
+      "First short",
+      "Next short",
+      "One paragraph longer than the batch budget.",
+      "Last short",
+    ];
+    document.body.replaceChildren(
+      ...texts.map((text) => {
+        const element = document.createElement("p");
+        element.textContent = text;
+        return element;
+      }),
+    );
+    const batches: string[][] = [];
+    const controller = createContentController({
+      document,
+      state: createContentRuntimeState({ runtimeId: "overflow" }),
+      progressiveBatchLimits: {
+        maxSegments: 8,
+        maxCharacters: 20,
+        concurrency: 1,
+      },
+      requestTranslations(request) {
+        batches.push(request.segments.map((segment) => segment.text));
+        return Promise.resolve(
+          successResponse(
+            request.segments.map((segment) => ({
+              id: segment.id,
+              status: "success",
+              translatedText: "译文",
+            })),
+          ),
+        );
+      },
+    });
+    await expect(
+      controller.handleMessage(createContentCommand("translate")),
+    ).resolves.toMatchObject({ ok: true, state: { translationCount: 4 } });
+    expect(batches).toEqual(texts.map((text) => [text]));
+  });
+
   it("reports translating and complete progress around rendered batches", async () => {
     document.body.innerHTML = `<p>Readable paragraph for progress reporting.</p>`;
     const progress = vi.fn<(value: TranslationProgress) => void>();

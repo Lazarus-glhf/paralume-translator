@@ -6,12 +6,9 @@ Paralume（并译）is an open-source, local-first bilingual webpage translator 
 Chrome and Edge. It keeps the original page intact and inserts each translation
 beside its source block, so you can read both languages in parallel.
 
-`0.2.1` stops translating standalone code blocks on documentation pages. Code
-blocks such as `pre > code` (including Shiki-highlighted blocks) are skipped
-whether or not the page marks them `translate="no"`. Short commands are no longer
-merged into the surrounding list item or table cell. Inline code inside sentences,
-plain `pre` text, and the explanations around code are still translated. The
-stop, resume, and site restore controls from `0.2.0` are unchanged.
+`0.2.2` reads blocks in viewport-priority order and sends each translation batch
+as soon as it reaches the character or segment limit. The last batch is sent
+even if it contains only one paragraph.
 
 ## Highlights
 
@@ -35,10 +32,10 @@ stop, resume, and site restore controls from `0.2.0` are unchanged.
 ## Install from GitHub Releases
 
 1. Open [GitHub Releases](https://github.com/Lazarus-glhf/paralume-translator/releases)
-   and select `v0.2.1`.
-2. Download `paralume-translator-0.2.1-chrome.zip` or
-   `paralume-translator-0.2.1-edge.zip`, plus
-   `paralume-translator-0.2.1-SHA256SUMS.txt`.
+   and select `v0.2.2`.
+2. Download `paralume-translator-0.2.2-chrome.zip` or
+   `paralume-translator-0.2.2-edge.zip`, plus
+   `paralume-translator-0.2.2-SHA256SUMS.txt`.
 3. Verify the ZIP digest with `sha256sum`, `shasum -a 256`, or PowerShell
    `Get-FileHash -Algorithm SHA256`.
 4. Extract the ZIP to a permanent local directory.

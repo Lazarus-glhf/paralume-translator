@@ -2,8 +2,6 @@ import { CANDIDATE_BLOCK_SELECTOR } from "./constants";
 import type { ContentRuntimeState } from "./state";
 import {
   CODE_ELEMENT_SELECTOR,
-  getReadableText,
-  hasMeaningfulText,
   isCodeBlockElement,
   isCompoundStructuralContainer,
   isContentVisibilityHidden,
@@ -129,5 +127,9 @@ export function isEligibleCandidate(
     return false;
   }
 
-  return hasMeaningfulText(getReadableText(element, state));
+  // Text is deliberately not read here. `iterateSegments` performs the
+  // readable-text and meaningful-text checks as each viewport-ordered
+  // candidate is consumed, so a fresh page can start yielding without first
+  // walking every paragraph's subtree.
+  return true;
 }

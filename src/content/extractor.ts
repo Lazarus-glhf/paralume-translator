@@ -6,6 +6,7 @@ import type { ContentRuntimeState } from "./state";
 import {
   getCurrentSourceText,
   getReadableText,
+  hasMeaningfulText,
   isCompoundStructuralContainer,
 } from "./text";
 
@@ -27,23 +28,6 @@ function readingPriority(element: HTMLElement): number {
   return rect.top > viewportHeight ? 1 : 2;
 }
 
-function hasStructuralAncestor(
-  element: HTMLElement,
-  structuralCandidates: ReadonlySet<HTMLElement>,
-): boolean {
-  for (
-    let current = element.parentElement;
-    current !== null;
-    current = current.parentElement
-  ) {
-    if (structuralCandidates.has(current)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 function getStableId(element: HTMLElement, state: ContentRuntimeState): string {
   const existing = state.segmentIds.get(element);
   if (existing !== undefined) {
@@ -56,10 +40,7 @@ function getStableId(element: HTMLElement, state: ContentRuntimeState): string {
   return id;
 }
 
-export function extractSegments(
-  root: ParentNode,
-  state: ContentRuntimeState,
-): readonly ExtractedSegment[] {
+function invalidateStaleSources(state: ContentRuntimeState): void {
   for (const [source, marker] of Array.from(state.sourceMarkers)) {
     if (
       !source.isConnected ||
@@ -68,60 +49,105 @@ export function extractSegments(
       invalidateSourceTranslation(source, state);
     }
   }
+}
 
-  const eligible = Array.from(
-    root.querySelectorAll(CANDIDATE_BLOCK_SELECTOR),
-  ).filter((element) => isEligibleCandidate(element, state));
-  // Merged list items/cells own their nested blocks. Compound ones (nested
-  // lists/tables, preformatted prose, or several readable blocks; never code
-  // blocks or `translate="no"` blocks, which are skipped) let nested blocks
-  // stand alone and keep only their loose text, so layout tables and nested
-  // lists do not collapse into one oversized segment.
-  const structuralCandidates = new Set(
-    eligible.filter(
-      (candidate) =>
-        isStructuralContainer(candidate) &&
-        !isCompoundStructuralContainer(candidate, state),
-    ),
-  );
-  // Any other eligible candidate is selected: its text excludes every nested
-  // block that is translated on its own (an eligible nested block always has
-  // meaningful text, so it is split out), so a container with its own loose
-  // text is translated without duplicating or dropping nested text.
-  const selected = eligible.filter(
-    (candidate) => !hasStructuralAncestor(candidate, structuralCandidates),
-  );
-  // A merged list item/cell about to be translated now owns its nested
-  // blocks. One that was compound before (for example until the page removed
-  // a sibling block) may still have translations rendered for nested blocks;
-  // drop them so that text is not shown twice.
-  for (const owner of selected) {
-    if (!structuralCandidates.has(owner)) {
-      continue;
-    }
-    for (const source of Array.from(state.sourceMarkers.keys())) {
-      if (source !== owner && owner.contains(source)) {
-        invalidateSourceTranslation(source, state);
-      }
+// Yield viewport blocks as soon as they are encountered. Keep only element
+// references for the two lower-priority groups; read their text on demand.
+function* orderedCandidates(root: ParentNode): IterableIterator<HTMLElement> {
+  const below: HTMLElement[] = [];
+  const above: HTMLElement[] = [];
+  for (const element of root.querySelectorAll(CANDIDATE_BLOCK_SELECTOR)) {
+    if (!(element instanceof HTMLElement)) continue;
+    const priority = readingPriority(element);
+    if (priority === 0) yield element;
+    else if (priority === 1) below.push(element);
+    else above.push(element);
+  }
+  yield* below;
+  yield* above;
+}
+
+function hasMergedStructuralAncestor(
+  element: HTMLElement,
+  root: ParentNode,
+  state: ContentRuntimeState,
+): boolean {
+  for (
+    let ancestor = element.parentElement;
+    ancestor !== null && ancestor !== root;
+    ancestor = ancestor.parentElement
+  ) {
+    if (
+      isStructuralContainer(ancestor) &&
+      isEligibleCandidate(ancestor, state) &&
+      !isCompoundStructuralContainer(ancestor, state) &&
+      hasMeaningfulText(getReadableText(ancestor, state))
+    ) {
+      return true;
     }
   }
 
-  return selected
-    .map((element, index) => ({ element, index }))
-    .sort(
-      (first, second) =>
-        readingPriority(first.element) - readingPriority(second.element) ||
-        first.index - second.index,
-    )
-    .map(({ element }): ExtractedSegment => {
-      const text = getReadableText(element, state);
+  return false;
+}
 
-      return {
-        element,
-        segment: {
-          id: getStableId(element, state),
-          text,
-        },
-      };
-    });
+function invalidateNestedTranslations(
+  owner: HTMLElement,
+  state: ContentRuntimeState,
+): void {
+  for (const source of Array.from(state.sourceMarkers.keys())) {
+    if (source !== owner && owner.contains(source)) {
+      invalidateSourceTranslation(source, state);
+    }
+  }
+}
+
+/**
+ * Visits extractable source blocks in viewport-priority order. Text is read
+ * only when a candidate is reached, rather than while the candidate list is
+ * assembled. The iterator is synchronous because DOM reads and stale-source
+ * cleanup must remain ordered with the caller's rendering work.
+ */
+export function* iterateSegments(
+  root: ParentNode,
+  state: ContentRuntimeState,
+): IterableIterator<ExtractedSegment> {
+  invalidateStaleSources(state);
+
+  for (const element of orderedCandidates(root)) {
+    if (
+      !root.contains(element) ||
+      !isEligibleCandidate(element, state) ||
+      hasMergedStructuralAncestor(element, root, state)
+    )
+      continue;
+    const text = getReadableText(element, state);
+    if (!hasMeaningfulText(text)) continue;
+
+    if (
+      isStructuralContainer(element) &&
+      !isCompoundStructuralContainer(element, state)
+    ) {
+      // A merged list item/cell about to be translated now owns its nested
+      // blocks. One that was compound before (for example until the page
+      // removed a sibling block) may still have translations rendered for
+      // nested blocks; drop them so text is not shown twice.
+      invalidateNestedTranslations(element, state);
+    }
+
+    yield {
+      element,
+      segment: {
+        id: getStableId(element, state),
+        text,
+      },
+    };
+  }
+}
+
+/** Compatibility wrapper for callers that need every segment at once. */
+export function extractSegments(
+  root: ParentNode,
+  state: ContentRuntimeState,
+): readonly ExtractedSegment[] {
+  return Array.from(iterateSegments(root, state));
 }

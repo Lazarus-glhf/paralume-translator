@@ -5,10 +5,8 @@
 Paralume（并译）是一款面向 Chrome 和 Edge 的开源、本地优先双语网页翻译扩展。
 它保留原始网页，并把译文插入对应原文旁边，让两种语言在同一页面并行阅读。
 
-`0.2.1` 修复了文档网页中独立代码块被误翻的问题。`pre > code` 等代码块（包括
-Shiki 高亮代码块）无论网页是否标记 `translate="no"`，都会被跳过；短命令也不会
-再并入所在的列表项或表格单元格。句子中的行内代码、普通 `pre` 文本以及代码周围
-的说明仍会翻译。`0.2.0` 的停止、继续及网站恢复功能保持不变。
+`0.2.2` 优先读取视口内的段落，每批达到字符数或段数上限就发送翻译请求。
+页尾剩余的段落也会发送，即使最后一批只有一段。
 
 ## 主要功能
 
@@ -28,10 +26,10 @@ Shiki 高亮代码块）无论网页是否标记 `translate="no"`，都会被跳
 ## 从 GitHub Releases 安装
 
 1. 打开 [GitHub Releases](https://github.com/Lazarus-glhf/paralume-translator/releases)，
-   选择 `v0.2.1`。
-2. 下载 `paralume-translator-0.2.1-chrome.zip` 或
-   `paralume-translator-0.2.1-edge.zip`，同时下载
-   `paralume-translator-0.2.1-SHA256SUMS.txt`。
+   选择 `v0.2.2`。
+2. 下载 `paralume-translator-0.2.2-chrome.zip` 或
+   `paralume-translator-0.2.2-edge.zip`，同时下载
+   `paralume-translator-0.2.2-SHA256SUMS.txt`。
 3. 使用 `sha256sum`、`shasum -a 256` 或 PowerShell
    `Get-FileHash -Algorithm SHA256` 验证 ZIP 校验值。
 4. 将 ZIP 解压到固定的本地目录。
